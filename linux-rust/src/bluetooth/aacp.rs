@@ -1,5 +1,4 @@
-use crate::devices::airpods::AirPodsInformation;
-use crate::devices::enums::{DeviceData, DeviceInformation, DeviceType};
+use crate::devices::enums::{AirPodsInformation, DeviceData, DeviceInformation, DeviceType};
 use crate::utils::get_devices_path;
 use bluer::{
     Address, AddressType, Error, Result,
@@ -20,7 +19,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 const HEADER_BYTES: [u8; 4] = [0x04, 0x00, 0x04, 0x00];
 
-pub mod opcodes {
+#[allow(dead_code)]
+mod opcodes {
     pub const SET_FEATURE_FLAGS: u8 = 0x4D;
     pub const REQUEST_NOTIFICATIONS: u8 = 0x0F;
     pub const BATTERY_INFO: u8 = 0x04;
@@ -301,6 +301,7 @@ pub enum AACPEvent {
     ControlCommand(ControlCommandStatus),
     EarDetection(Vec<EarDetectionStatus>, Vec<EarDetectionStatus>),
     ConversationalAwareness(u8),
+    AirPodsInformation(Box<AirPodsInformation>),
     ProximityKeys(Vec<(u8, Vec<u8>)>),
     AudioSource(AudioSource),
     ConnectedDevices(Vec<ConnectedDevice>, Vec<ConnectedDevice>),
@@ -314,22 +315,35 @@ pub struct AirPodsLEKeys {
     pub enc_key: String,
 }
 
-pub struct AACPManagerState {
-    pub sender: Option<mpsc::Sender<Vec<u8>>>,
-    pub control_command_status_list: Vec<ControlCommandStatus>,
-    pub control_command_subscribers:
-        HashMap<ControlCommandIdentifiers, Vec<mpsc::UnboundedSender<Vec<u8>>>>,
-    pub owns: bool,
-    pub old_connected_devices: Vec<ConnectedDevice>,
+#[derive(Debug, Clone)]
+pub struct AACPStateSnapshot {
+    pub control_command_statuses: Vec<ControlCommandStatus>,
+    pub owns_connection: bool,
     pub connected_devices: Vec<ConnectedDevice>,
     pub audio_source: Option<AudioSource>,
     pub battery_info: Vec<BatteryInfo>,
     pub conversational_awareness_status: u8,
-    pub old_ear_detection_status: Vec<EarDetectionStatus>,
     pub ear_detection_status: Vec<EarDetectionStatus>,
+    pub information: Option<AirPodsInformation>,
+}
+
+struct AACPManagerState {
+    sender: Option<mpsc::Sender<Vec<u8>>>,
+    control_command_status_list: Vec<ControlCommandStatus>,
+    control_command_subscribers:
+        HashMap<ControlCommandIdentifiers, Vec<mpsc::UnboundedSender<Vec<u8>>>>,
+    owns: bool,
+    old_connected_devices: Vec<ConnectedDevice>,
+    connected_devices: Vec<ConnectedDevice>,
+    audio_source: Option<AudioSource>,
+    battery_info: Vec<BatteryInfo>,
+    conversational_awareness_status: u8,
+    old_ear_detection_status: Vec<EarDetectionStatus>,
+    ear_detection_status: Vec<EarDetectionStatus>,
+    information: Option<AirPodsInformation>,
     event_tx: Option<mpsc::UnboundedSender<AACPEvent>>,
-    pub devices: HashMap<String, DeviceData>,
-    pub airpods_mac: Option<Address>,
+    devices: HashMap<String, DeviceData>,
+    airpods_mac: Option<Address>,
 }
 
 impl AACPManagerState {
@@ -350,6 +364,7 @@ impl AACPManagerState {
             conversational_awareness_status: 0,
             old_ear_detection_status: Vec::new(),
             ear_detection_status: Vec::new(),
+            information: None,
             event_tx: None,
             devices,
             airpods_mac: None,
@@ -359,8 +374,14 @@ impl AACPManagerState {
 
 #[derive(Clone)]
 pub struct AACPManager {
-    pub state: Arc<Mutex<AACPManagerState>>,
+    state: Arc<Mutex<AACPManagerState>>,
     tasks: Arc<Mutex<JoinSet<()>>>,
+}
+
+impl Default for AACPManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AACPManager {
@@ -371,33 +392,41 @@ impl AACPManager {
         }
     }
 
-    pub async fn connect(&mut self, addr: Address) {
+    pub async fn connect(&mut self, addr: Address) -> Result<()> {
         info!("AACPManager connecting to {} on PSM {:#06X}...", addr, PSM);
         let target_sa = SocketAddr::new(addr, AddressType::BrEdr, PSM);
 
         {
             let mut state = self.state.lock().await;
             state.airpods_mac = Some(addr);
+            state.information =
+                state
+                    .devices
+                    .get(&addr.to_string())
+                    .and_then(|device| match &device.information {
+                        Some(DeviceInformation::AirPods(info)) => Some(info.clone()),
+                        _ => None,
+                    });
         }
 
-        let socket = match Socket::new_seq_packet() {
-            Ok(s) => s,
-            Err(e) => {
-                error!("Failed to create L2CAP socket: {}", e);
-                return;
-            }
-        };
+        let socket = Socket::new_seq_packet().map_err(|e| {
+            error!("Failed to create L2CAP socket: {}", e);
+            Error::from(e)
+        })?;
 
         let seq_packet =
             match tokio::time::timeout(CONNECT_TIMEOUT, socket.connect(target_sa)).await {
                 Ok(Ok(s)) => Arc::new(s),
                 Ok(Err(e)) => {
                     error!("L2CAP connect failed: {}", e);
-                    return;
+                    return Err(Error::from(e));
                 }
                 Err(_) => {
                     error!("L2CAP connect timed out");
-                    return;
+                    return Err(Error::from(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "L2CAP connect timed out",
+                    )));
                 }
             };
 
@@ -411,14 +440,17 @@ impl AACPManager {
                     if e.raw_os_error() == Some(107) {
                         // ENOTCONN
                         error!("Peer has disconnected during connection setup.");
-                        return;
+                        return Err(Error::from(e));
                     }
-                    error!("Error getting peer address: {}", e);
+                    return Err(Error::from(e));
                 }
             }
             if start.elapsed() >= CONNECT_TIMEOUT {
                 error!("Timed out waiting for L2CAP connection to be fully established.");
-                return;
+                return Err(Error::from(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "L2CAP connection establishment timed out",
+                )));
             }
             sleep(POLL_INTERVAL).await;
         }
@@ -436,6 +468,30 @@ impl AACPManager {
         let mut tasks = self.tasks.lock().await;
         tasks.spawn(recv_thread(manager_clone, seq_packet.clone()));
         tasks.spawn(send_thread(rx, seq_packet));
+        Ok(())
+    }
+
+    pub async fn snapshot(&self) -> AACPStateSnapshot {
+        let state = self.state.lock().await;
+        Self::snapshot_from_state(&state)
+    }
+
+    pub fn blocking_snapshot(&self) -> AACPStateSnapshot {
+        let state = self.state.blocking_lock();
+        Self::snapshot_from_state(&state)
+    }
+
+    fn snapshot_from_state(state: &AACPManagerState) -> AACPStateSnapshot {
+        AACPStateSnapshot {
+            control_command_statuses: state.control_command_status_list.clone(),
+            owns_connection: state.owns,
+            connected_devices: state.connected_devices.clone(),
+            audio_source: state.audio_source.clone(),
+            battery_info: state.battery_info.clone(),
+            conversational_awareness_status: state.conversational_awareness_status,
+            ear_detection_status: state.ear_detection_status.clone(),
+            information: state.information.clone(),
+        }
     }
 
     async fn send_packet(&self, data: &[u8]) -> Result<()> {
@@ -494,7 +550,7 @@ impl AACPManager {
         }
     }
 
-    pub async fn receive_packet(&self, packet: &[u8]) {
+    async fn receive_packet(&self, packet: &[u8]) {
         if !packet.starts_with(&HEADER_BYTES) {
             debug!(
                 "Received packet does not start with expected header: {}",
@@ -714,11 +770,15 @@ impl AACPManager {
                     },
                 };
                 let mut state = self.state.lock().await;
+                state.information = Some(info.clone());
                 if let Some(mac) = state.airpods_mac
                     && let Some(device_data) = state.devices.get_mut(&mac.to_string())
                 {
                     device_data.name = info.name.clone();
                     device_data.information = Some(DeviceInformation::AirPods(info.clone()));
+                }
+                if let Some(ref tx) = state.event_tx {
+                    let _ = tx.send(AACPEvent::AirPodsInformation(Box::new(info.clone())));
                 }
                 let json = serde_json::to_string(&state.devices).unwrap();
                 if let Some(parent) = get_devices_path().parent()
@@ -806,6 +866,17 @@ impl AACPManager {
                             },
                         }
                     }
+                }
+                state.information = state.airpods_mac.and_then(|mac| {
+                    state.devices.get(&mac.to_string()).and_then(|device| {
+                        match &device.information {
+                            Some(DeviceInformation::AirPods(info)) => Some(info.clone()),
+                            _ => None,
+                        }
+                    })
+                });
+                if let Some(ref tx) = state.event_tx {
+                    let _ = tx.send(AACPEvent::ProximityKeys(keys.clone()));
                 }
                 let json = serde_json::to_string(&state.devices).unwrap();
                 if let Some(parent) = get_devices_path().parent()
@@ -1196,7 +1267,8 @@ impl AACPManager {
         self.send_data_packet(&packet).await
     }
 
-    pub async fn send_some_packet(&self) -> Result<()> {
+    #[cfg(feature = "application")]
+    pub(crate) async fn send_some_packet(&self) -> Result<()> {
         self.send_data_packet(&[0x29, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
             .await
     }
@@ -1236,21 +1308,149 @@ async fn send_thread(mut rx: mpsc::Receiver<Vec<u8>>, sp: Arc<SeqPacket>) {
     while let Some(data) = rx.recv().await {
         let mut attempts = 0;
         loop {
-          match sp.send(&data).await {
-            Ok(_) => {
-              debug!("Sent {} bytes: {}", data.len(), hex::encode(&data));
-              break;
+            match sp.send(&data).await {
+                Ok(_) => {
+                    debug!("Sent {} bytes: {}", data.len(), hex::encode(&data));
+                    break;
+                }
+                Err(e) if e.raw_os_error() == Some(107) && attempts < 10 => {
+                    attempts += 1;
+                    sleep(Duration::from_millis(100)).await;
+                }
+                Err(e) => {
+                    error!("Failed to send data: {}", e);
+                    return;
+                }
             }
-            Err(e) if e.raw_os_error() == Some(107) && attempts < 10 => {
-              attempts += 1;
-              sleep(Duration::from_millis(100)).await;
-            }
-            Err(e) => {
-              error!("Failed to send data: {}", e);
-              return;
-            }
-          }
         }
     }
     info!("Send thread finished.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn control_command_updates_snapshot_and_emits_event() {
+        let manager = AACPManager::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        manager.set_event_channel(tx).await;
+
+        manager
+            .receive_packet(&[
+                0x04,
+                0x00,
+                0x04,
+                0x00,
+                opcodes::CONTROL_COMMAND,
+                0x00,
+                ControlCommandIdentifiers::ListeningMode as u8,
+                0x02,
+                0x00,
+                0x00,
+                0x00,
+            ])
+            .await;
+
+        let snapshot = manager.snapshot().await;
+        assert_eq!(snapshot.control_command_statuses.len(), 1);
+        assert_eq!(
+            snapshot.control_command_statuses[0],
+            ControlCommandStatus {
+                identifier: ControlCommandIdentifiers::ListeningMode,
+                value: vec![0x02],
+            }
+        );
+        assert!(matches!(
+            rx.recv().await,
+            Some(AACPEvent::ControlCommand(ControlCommandStatus {
+                identifier: ControlCommandIdentifiers::ListeningMode,
+                value,
+            })) if value == vec![0x02]
+        ));
+    }
+
+    #[tokio::test]
+    async fn notification_packets_update_typed_state() {
+        let manager = AACPManager::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        manager.set_event_channel(tx).await;
+
+        manager
+            .receive_packet(&[
+                0x04,
+                0x00,
+                0x04,
+                0x00,
+                opcodes::BATTERY_INFO,
+                0x00,
+                0x01,
+                BatteryComponent::Left as u8,
+                0x00,
+                87,
+                BatteryStatus::NotCharging as u8,
+                0x00,
+            ])
+            .await;
+        manager
+            .receive_packet(&[
+                0x04,
+                0x00,
+                0x04,
+                0x00,
+                opcodes::EAR_DETECTION,
+                0x00,
+                EarDetectionStatus::InEar as u8,
+                EarDetectionStatus::OutOfEar as u8,
+            ])
+            .await;
+        manager
+            .receive_packet(&[
+                0x04,
+                0x00,
+                0x04,
+                0x00,
+                opcodes::CONVERSATION_AWARENESS,
+                0x00,
+                0x00,
+                0x00,
+                0x00,
+                0x01,
+            ])
+            .await;
+
+        assert!(matches!(rx.recv().await, Some(AACPEvent::BatteryInfo(_))));
+        assert!(matches!(
+            rx.recv().await,
+            Some(AACPEvent::EarDetection(_, _))
+        ));
+        assert!(matches!(
+            rx.recv().await,
+            Some(AACPEvent::ConversationalAwareness(0x01))
+        ));
+
+        let snapshot = manager.snapshot().await;
+        assert_eq!(snapshot.battery_info.len(), 1);
+        assert_eq!(snapshot.battery_info[0].component, BatteryComponent::Left);
+        assert_eq!(snapshot.battery_info[0].level, 87);
+        assert_eq!(
+            snapshot.ear_detection_status,
+            vec![EarDetectionStatus::InEar, EarDetectionStatus::OutOfEar]
+        );
+        assert_eq!(snapshot.conversational_awareness_status, 0x01);
+    }
+
+    #[tokio::test]
+    async fn sending_without_connection_returns_error() {
+        let manager = AACPManager::new();
+        assert!(manager.send_handshake().await.is_err());
+        assert!(manager.send_notification_request().await.is_err());
+        assert!(
+            manager
+                .send_control_command(ControlCommandIdentifiers::ListeningMode, &[0x02])
+                .await
+                .is_err()
+        );
+    }
 }

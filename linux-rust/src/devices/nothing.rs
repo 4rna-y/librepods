@@ -1,20 +1,14 @@
 use crate::bluetooth::att::{ATTHandles, ATTManager};
+pub use crate::devices::enums::NothingInformation;
 use crate::devices::enums::{DeviceData, DeviceInformation, DeviceType};
 use crate::ui::messages::BluetoothUIMessage;
 use crate::utils::get_devices_path;
 use bluer::Address;
 use log::{debug, info};
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NothingInformation {
-    pub serial_number: String,
-    pub firmware_version: String,
-}
 
 pub struct NothingDevice {
     pub att_manager: ATTManager,

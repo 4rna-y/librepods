@@ -5,7 +5,7 @@ ICON_FILE := "assets/icon.png"
 default: build-appimage
 
 build:
-    cargo build --release
+    cargo build --release --features application --bin librepods
 
 prepare:
     #!/usr/bin/env bash

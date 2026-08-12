@@ -1,7 +1,9 @@
 use aes::Aes128;
 use aes::cipher::Array;
 use aes::cipher::{BlockCipherEncrypt, KeyInit};
+#[cfg(feature = "application")]
 use iced::Theme;
+#[cfg(feature = "application")]
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -24,18 +26,17 @@ pub fn get_preferences_path() -> PathBuf {
 pub fn get_app_settings_path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
 
-    let config_dir = std::env::var("XDG_CONFIG_HOME")
-        .unwrap_or_else(|_| format!("{}/.config", home));
+    let config_dir =
+        std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", home));
 
-    let data_dir = std::env::var("XDG_DATA_HOME")
-        .unwrap_or_else(|_| format!("{}/.local/share", home));
+    let data_dir =
+        std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{}/.local/share", home));
 
     let new_path = PathBuf::from(&config_dir)
         .join("librepods")
         .join("app_settings.json");
 
-    let old_path = PathBuf::from(&data_dir)
-        .join("app_settings.json");
+    let old_path = PathBuf::from(&data_dir).join("app_settings.json");
 
     // migrate if needed
     if old_path.exists() && !new_path.exists() {
@@ -73,6 +74,7 @@ pub fn ah(k: &[u8; 16], r: &[u8; 3]) -> [u8; 3] {
     hash
 }
 
+#[cfg(feature = "application")]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum MyTheme {
     Light,
@@ -99,6 +101,7 @@ pub enum MyTheme {
     Ferra,
 }
 
+#[cfg(feature = "application")]
 impl std::fmt::Display for MyTheme {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -128,6 +131,7 @@ impl std::fmt::Display for MyTheme {
     }
 }
 
+#[cfg(feature = "application")]
 impl From<MyTheme> for Theme {
     fn from(my_theme: MyTheme) -> Self {
         match my_theme {

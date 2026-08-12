@@ -3,21 +3,44 @@ name = "librepods"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "librepods"
+path = "src/lib.rs"
+
+[[bin]]
+name = "librepods"
+path = "src/main.rs"
+required-features = ["application"]
+
+[features]
+default = []
+application = [
+    "dep:ab_glyph",
+    "dep:clap",
+    "dep:dbus",
+    "dep:env_logger",
+    "dep:iced",
+    "dep:image",
+    "dep:imageproc",
+    "dep:ksni",
+    "dep:libpulse-binding",
+]
+
 [dependencies]
 tokio = {version = "1.50.0", features = ["full"]}
 bluer = { version = "0.17.4", features = ["full"] }
-env_logger = {version = "0.11.10", features = ["auto-color"]}
+env_logger = {version = "0.11.10", features = ["auto-color"], optional = true}
 uuid = "1.23.0"
 log = "0.4.29"
-dbus = "0.9.10"
+dbus = {version = "0.9.10", optional = true}
 hex = "0.4.3"
-iced = { version = "0.14.0", features = ["tokio", "image"] }
-libpulse-binding = "2.30.1"
-ksni = "0.3.1"
-image = "0.25.8"
-imageproc = "0.26.1"
-ab_glyph = "0.2.32"
-clap = { version = "4.6.0", features = ["derive"] }
+iced = { version = "0.14.0", features = ["tokio", "image"], optional = true }
+libpulse-binding = {version = "2.30.1", optional = true}
+ksni = {version = "0.3.1", optional = true}
+image = {version = "0.25.8", optional = true}
+imageproc = {version = "0.26.1", optional = true}
+ab_glyph = {version = "0.2.32", optional = true}
+clap = { version = "4.6.0", features = ["derive"], optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 aes = "0.9.0-rc.4"

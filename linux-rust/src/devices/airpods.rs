@@ -1,16 +1,16 @@
 use crate::bluetooth::aacp::ControlCommandIdentifiers;
-use crate::bluetooth::aacp::{AACPEvent, AACPManager, AirPodsLEKeys, ProximityKeyType};
+use crate::bluetooth::aacp::{AACPEvent, AACPManager, ProximityKeyType};
+pub use crate::devices::enums::AirPodsInformation;
 use crate::media_controller::MediaController;
 use crate::ui::messages::BluetoothUIMessage;
 use crate::ui::tray::MyTray;
+use crate::utils::get_app_settings_path;
 use bluer::Address;
 use ksni::Handle;
 use log::{debug, error, info};
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio::time::{Duration, sleep};
-use crate::utils::get_app_settings_path;
 
 pub struct AirPodsDevice {
     pub mac_address: Address,
@@ -28,7 +28,9 @@ impl AirPodsDevice {
     ) -> Self {
         info!("Creating new AirPodsDevice for {}", mac_address);
         let mut aacp_manager = AACPManager::new();
-        aacp_manager.connect(mac_address).await;
+        if let Err(e) = aacp_manager.connect(mac_address).await {
+            error!("Failed to connect AACP manager: {}", e);
+        }
 
         // let mut att_manager = ATTManager::new();
         // att_manager.connect(mac_address).await.expect("Failed to connect ATT");
@@ -352,10 +354,7 @@ impl AirPodsDevice {
                     }
                     AACPEvent::StemPress(press_type, bud_type) => {
                         use crate::bluetooth::aacp::StemPressType;
-                        info!(
-                            "Received Stem Press: {:?} on {:?}",
-                            press_type, bud_type
-                        );
+                        info!("Received Stem Press: {:?} on {:?}", press_type, bud_type);
                         if stem_control {
                             let controller = mc_clone.lock().await;
                             match press_type {
@@ -395,20 +394,4 @@ impl AirPodsDevice {
             // command_tx: Some(command_tx.clone()),
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AirPodsInformation {
-    pub name: String,
-    pub model_number: String,
-    pub manufacturer: String,
-    pub serial_number: String,
-    pub version1: String,
-    pub version2: String,
-    pub hardware_revision: String,
-    pub updater_identifier: String,
-    pub left_serial_number: String,
-    pub right_serial_number: String,
-    pub version3: String,
-    pub le_keys: AirPodsLEKeys,
 }

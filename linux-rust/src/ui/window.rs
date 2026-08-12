@@ -10,20 +10,23 @@ use crate::ui::airpods::airpods_view;
 use crate::ui::messages::BluetoothUIMessage;
 use crate::ui::nothing::nothing_view;
 use crate::utils::{MyTheme, get_app_settings_path, get_devices_path};
-use bluer::{Address};
+use bluer::Address;
 use iced::border::Radius;
 use iced::overlay::menu;
 use iced::widget::button::Style;
 use iced::widget::rule::FillMode;
 use iced::widget::{
     Space, button, column, combo_box, container, pane_grid, row, rule, scrollable, text,
-    text_input, toggler
+    text_input, toggler,
 };
-use iced::{Background, Border, Center, Element, Font, Length, Padding, Size, Subscription, Task, Theme, daemon, window, Settings, Program};
+use iced::{
+    Background, Border, Center, Element, Font, Length, Padding, Program, Settings, Size,
+    Subscription, Task, Theme, daemon, window,
+};
 use log::{debug, error};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{Mutex, RwLock};
 
@@ -53,7 +56,11 @@ pub fn start_ui(
     .title(App::title)
     .settings(Settings {
         id: Some("librepods".to_string()),
-        fonts: vec![include_bytes!("../../assets/font/sf_pro.otf").as_slice().into()],
+        fonts: vec![
+            include_bytes!("../../assets/font/sf_pro.otf")
+                .as_slice()
+                .into(),
+        ],
         default_font: Font::with_name("SF Pro Text"),
         ..Settings::default()
     })
@@ -80,6 +87,12 @@ pub struct App {
 
 pub struct BluetoothState {
     connected_devices: Vec<String>,
+}
+
+impl Default for BluetoothState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BluetoothState {
@@ -133,7 +146,6 @@ impl App {
         let (mut panes, first_pane) = pane_grid::State::new(Pane::Sidebar);
         let split = panes.split(pane_grid::Axis::Vertical, first_pane, Pane::Content);
         panes.resize(split.unwrap().1, 0.2);
-
 
         let wait_task = Task::perform(wait_for_message(Arc::clone(&ui_rx)), |msg| msg);
 
@@ -325,8 +337,7 @@ impl App {
                                 let device_managers = self.device_managers.blocking_read();
                                 let device_manager = device_managers.get(&mac).unwrap();
                                 let aacp_manager = device_manager.get_aacp().unwrap();
-                                let aacp_manager_state = aacp_manager.state.clone();
-                                let state = aacp_manager_state.blocking_lock();
+                                let state = aacp_manager.blocking_snapshot();
                                 debug!("AACP manager found for AirPods device {}", mac);
                                 let device_name = {
                                     let devices_json = std::fs::read_to_string(get_devices_path())
@@ -347,7 +358,7 @@ impl App {
                                 self.device_states.insert(mac.clone(), DeviceState::AirPods(AirPodsState {
                                     device_name,
                                     battery: state.battery_info.clone(),
-                                    noise_control_mode: state.control_command_status_list.iter().find_map(|status| {
+                                    noise_control_mode: state.control_command_statuses.iter().find_map(|status| {
                                         if status.identifier == ControlCommandIdentifiers::ListeningMode {
                                             status.value.first().map(AirPodsNoiseControlMode::from_byte)
                                         } else {
@@ -361,7 +372,7 @@ impl App {
                                                 AirPodsNoiseControlMode::NoiseCancellation,
                                                 AirPodsNoiseControlMode::Adaptive
                                             ];
-                                            if state.control_command_status_list.iter().any(|status| {
+                                            if state.control_command_statuses.iter().any(|status| {
                                                 status.identifier == ControlCommandIdentifiers::AllowOffOption &&
                                                 matches!(status.value.as_slice(), [0x01])
                                             }) {
@@ -370,15 +381,15 @@ impl App {
                                             modes
                                         }
                                     ),
-                                    conversation_awareness_enabled: state.control_command_status_list.iter().any(|status| {
+                                    conversation_awareness_enabled: state.control_command_statuses.iter().any(|status| {
                                         status.identifier == ControlCommandIdentifiers::ConversationDetectConfig &&
                                         matches!(status.value.as_slice(), [0x01])
                                     }),
-                                    personalized_volume_enabled: state.control_command_status_list.iter().any(|status| {
+                                    personalized_volume_enabled: state.control_command_statuses.iter().any(|status| {
                                         status.identifier == ControlCommandIdentifiers::AdaptiveVolumeConfig &&
                                         matches!(status.value.as_slice(), [0x01])
                                     }),
-                                    allow_off_mode: state.control_command_status_list.iter().any(|status| {
+                                    allow_off_mode: state.control_command_statuses.iter().any(|status| {
                                         status.identifier == ControlCommandIdentifiers::AllowOffOption &&
                                         matches!(status.value.as_slice(), [0x01])
                                     }),
@@ -416,7 +427,8 @@ impl App {
 
                         self.device_states.remove(&mac);
 
-                        if matches!(&self.selected_tab, Tab::Device(selected_mac) if selected_mac == &mac) {
+                        if matches!(&self.selected_tab, Tab::Device(selected_mac) if selected_mac == &mac)
+                        {
                             self.selected_tab = Tab::Device("none".to_string());
                         }
 

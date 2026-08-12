@@ -8,7 +8,7 @@ on:
       - 'linux-v*'
     paths:
       - 'linux-rust/**'
-      - '.github/workflows/linux-build.yml'
+      - '.github/workflows/ci-linux-rust.yml'
   workflow_dispatch:
 
 jobs:
@@ -44,7 +44,9 @@ jobs:
       - name: Build AppImage and Binary
         working-directory: linux-rust
         run: |
-          cargo build --release --verbose
+          cargo check --lib --verbose
+          cargo test --all-targets --verbose
+          cargo build --release --features application --bin librepods --verbose
           just
           mkdir -p dist
           cp target/release/librepods dist/librepods

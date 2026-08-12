@@ -1,9 +1,32 @@
+use crate::bluetooth::aacp::AirPodsLEKeys;
+#[cfg(feature = "application")]
 use crate::bluetooth::aacp::BatteryInfo;
-use crate::devices::airpods::AirPodsInformation;
-use crate::devices::nothing::NothingInformation;
+#[cfg(feature = "application")]
 use iced::widget::combo_box;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AirPodsInformation {
+    pub name: String,
+    pub model_number: String,
+    pub manufacturer: String,
+    pub serial_number: String,
+    pub version1: String,
+    pub version2: String,
+    pub hardware_revision: String,
+    pub updater_identifier: String,
+    pub left_serial_number: String,
+    pub right_serial_number: String,
+    pub version3: String,
+    pub le_keys: AirPodsLEKeys,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NothingInformation {
+    pub serial_number: String,
+    pub firmware_version: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum DeviceType {
@@ -34,12 +57,14 @@ pub struct DeviceData {
     pub information: Option<DeviceInformation>,
 }
 
+#[cfg(feature = "application")]
 #[derive(Clone, Debug)]
 pub enum DeviceState {
     AirPods(AirPodsState),
     Nothing(NothingState),
 }
 
+#[cfg(feature = "application")]
 impl Display for DeviceState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -49,6 +74,7 @@ impl Display for DeviceState {
     }
 }
 
+#[cfg(feature = "application")]
 #[derive(Clone, Debug)]
 pub struct AirPodsState {
     pub device_name: String,
@@ -99,6 +125,7 @@ impl AirPodsNoiseControlMode {
     }
 }
 
+#[cfg(feature = "application")]
 #[derive(Clone, Debug)]
 pub struct NothingState {
     pub anc_mode: NothingAncMode,

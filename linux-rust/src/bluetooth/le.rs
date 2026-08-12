@@ -1,6 +1,5 @@
-use crate::bluetooth::aacp::BatteryStatus;
+use crate::bluetooth::aacp::{BatteryComponent, BatteryInfo, BatteryStatus};
 use crate::devices::enums::{DeviceData, DeviceInformation, DeviceType};
-use crate::ui::tray::MyTray;
 use crate::utils::{ah, get_devices_path, get_preferences_path};
 use aes::Aes128;
 use aes::cipher::Array;
@@ -14,7 +13,15 @@ use serde_json;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
+
+#[derive(Debug, Clone)]
+pub enum LEEvent {
+    BatteryInfo {
+        airpods_mac: String,
+        batteries: Vec<BatteryInfo>,
+    },
+}
 
 fn decrypt(key: &[u8; 16], data: &[u8; 16]) -> [u8; 16] {
     let cipher = Aes128::new(&Array::from(*key));
@@ -46,7 +53,7 @@ fn verify_rpa(addr: &str, irk: &[u8; 16]) -> bool {
     hash == computed_hash
 }
 
-pub async fn start_le_monitor(tray_handle: Option<ksni::Handle<MyTray>>) -> bluer::Result<()> {
+pub async fn start_le_monitor(event_tx: mpsc::UnboundedSender<LEEvent>) -> bluer::Result<()> {
     let session = Session::new().await?;
     let adapter = session.default_adapter().await?;
     adapter.set_powered(true).await?;
@@ -142,7 +149,7 @@ pub async fn start_le_monitor(tray_handle: Option<ksni::Handle<MyTray>>) -> blue
 
             if matched_airpods_mac.is_some() {
                 let mut events = dev.events().await?;
-                let tray_handle_clone = tray_handle.clone();
+                let event_tx_clone = event_tx.clone();
                 let connecting_macs_clone = Arc::clone(&connecting_macs);
                 tokio::spawn(async move {
                     while let Some(ev) = events.next().await {
@@ -293,48 +300,38 @@ pub async fn start_le_monitor(tray_handle: Option<ksni::Handle<MyTray>>) -> blue
                                             (case_byte & 0x7F, (case_byte & 0x80) != 0)
                                         };
 
-                                        if let Some(handle) = &tray_handle_clone {
-                                            handle
-                                                .update(|tray: &mut MyTray| {
-                                                    tray.battery_l = if left_byte == 0xff {
-                                                        None
-                                                    } else {
-                                                        Some(left_battery as u8)
-                                                    };
-                                                    tray.battery_l_status = if left_byte == 0xff {
-                                                        Some(BatteryStatus::Disconnected)
-                                                    } else if left_charging {
-                                                        Some(BatteryStatus::Charging)
-                                                    } else {
-                                                        Some(BatteryStatus::NotCharging)
-                                                    };
-                                                    tray.battery_r = if right_byte == 0xff {
-                                                        None
-                                                    } else {
-                                                        Some(right_battery as u8)
-                                                    };
-                                                    tray.battery_r_status = if right_byte == 0xff {
-                                                        Some(BatteryStatus::Disconnected)
-                                                    } else if right_charging {
-                                                        Some(BatteryStatus::Charging)
-                                                    } else {
-                                                        Some(BatteryStatus::NotCharging)
-                                                    };
-                                                    tray.battery_c = if case_byte == 0xff {
-                                                        None
-                                                    } else {
-                                                        Some(case_battery as u8)
-                                                    };
-                                                    tray.battery_c_status = if case_byte == 0xff {
-                                                        Some(BatteryStatus::Disconnected)
-                                                    } else if case_charging {
-                                                        Some(BatteryStatus::Charging)
-                                                    } else {
-                                                        Some(BatteryStatus::NotCharging)
-                                                    };
-                                                })
-                                                .await;
-                                        }
+                                        let status = |disconnected: bool, charging: bool| {
+                                            if disconnected {
+                                                BatteryStatus::Disconnected
+                                            } else if charging {
+                                                BatteryStatus::Charging
+                                            } else {
+                                                BatteryStatus::NotCharging
+                                            }
+                                        };
+                                        let batteries = vec![
+                                            BatteryInfo {
+                                                component: BatteryComponent::Left,
+                                                level: left_battery as u8,
+                                                status: status(left_byte == 0xff, left_charging),
+                                            },
+                                            BatteryInfo {
+                                                component: BatteryComponent::Right,
+                                                level: right_battery as u8,
+                                                status: status(right_byte == 0xff, right_charging),
+                                            },
+                                            BatteryInfo {
+                                                component: BatteryComponent::Case,
+                                                level: case_battery as u8,
+                                                status: status(case_byte == 0xff, case_charging),
+                                            },
+                                        ];
+                                        let _ = event_tx_clone.send(LEEvent::BatteryInfo {
+                                            airpods_mac: matched_airpods_mac
+                                                .clone()
+                                                .unwrap_or_default(),
+                                            batteries,
+                                        });
 
                                         debug!(
                                             "Battery status: Left: {}, Right: {}, Case: {}, InEar: L:{} R:{}",

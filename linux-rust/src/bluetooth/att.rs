@@ -70,6 +70,12 @@ pub struct ATTManager {
     tasks: Arc<Mutex<JoinSet<()>>>,
 }
 
+impl Default for ATTManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ATTManager {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::unbounded_channel();

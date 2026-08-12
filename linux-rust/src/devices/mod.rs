@@ -1,3 +1,5 @@
+#[cfg(feature = "application")]
 pub mod airpods;
 pub mod enums;
-pub(crate) mod nothing;
+#[cfg(feature = "application")]
+pub mod nothing;
